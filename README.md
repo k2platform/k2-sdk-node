@@ -39,13 +39,12 @@ const poolSize = await k2.getProperty('prod', 'pool.size'); // single property
   `/properties/{key}`, authenticated with `Authorization: Bearer <token>` (and `X-API-Token`).
 - **TTL cache** (`cacheTtlMs`) so repeated reads don't hit the network each call; serves the
   last value through a failed refresh.
-- **Encrypted offline cache** (`offlineCache: true`, **Pro & Pro+**) — on a successful fetch the resolved
-  config is written to disk **AES-256-GCM-encrypted, HMAC-sealed, and TTL-bounded**, with keys
-  derived from the SDK token (rotating the token invalidates the snapshot). If the platform is
-  unreachable, the last-known-good snapshot is served instead of throwing. Auth/not-found errors
-  (401/403/404/421) always surface — they are not availability blips. The on-disk format is
-  byte-compatible with the Java SDK's `K2C1` cache. On the FREE tier the server signals
-  `offlineCacheAllowed: false` and the SDK skips the cache write.
+- **Encrypted offline cache** (`offlineCache: true`, available on every tier) — on a successful
+  fetch the resolved config is written to disk **AES-256-GCM-encrypted, HMAC-sealed, and
+  TTL-bounded**, with keys derived from the SDK token (rotating the token invalidates the
+  snapshot). If the platform is unreachable, the last-known-good snapshot is served instead of
+  throwing. Auth/not-found errors (401/403/404/421) always surface — they are not availability
+  blips. The on-disk format is byte-compatible with the Java SDK's `K2C1` cache.
 
 ## Errors
 

@@ -5,3 +5,8 @@ coverage/
 *.log
 .DS_Store
 RELEASING.md
+
+.pytest_cache/
+
+.vscode/
+.settings/
