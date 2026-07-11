@@ -1,0 +1,55 @@
+{
+  "name": "@keykosh/sdk",
+  "version": "1.0.0",
+  "description": "Client SDK for reading configuration from a self-hosted KeyKosh (K2) platform — token-scoped reads, TTL cache, and an encrypted offline last-known-good cache. Zero runtime dependencies.",
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./src/index.js"
+    }
+  },
+  "files": [
+    "src",
+    "index.d.ts",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "optionalDependencies": {
+    "@aws-sdk/client-kms": "^3.0.0",
+    "@aws-sdk/credential-providers": "^3.0.0"
+  },
+  "scripts": {
+    "test": "node test/smoke.mjs",
+    "prepublishOnly": "npm test"
+  },
+  "keywords": [
+    "keykosh",
+    "k2",
+    "configuration",
+    "config",
+    "self-hosted",
+    "secrets",
+    "feature-flags"
+  ],
+  "author": "KeyKosh",
+  "license": "MIT",
+  "homepage": "https://keykosh.com",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/k2platform/k2-sdk-node.git"
+  },
+  "bugs": {
+    "url": "https://github.com/k2platform/k2-sdk-node/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "sideEffects": false
+}
