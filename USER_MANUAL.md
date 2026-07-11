@@ -231,13 +231,14 @@ const all = cfg.toObject();          // plain object snapshot
 | `K2_ENV` | `createClient` | Default environment for the no-arg reads. |
 | `K2_CACHE_DIR` | `OfflineConfigCache.defaultDir()` | Offline cache directory (default `~/.k2/cache`). |
 
-### The `offlineCacheAllowed` server gate
+### The `offlineCacheAllowed` compatibility flag
 
-The encrypted offline cache is a **paid-tier** feature (Pro & Pro+). The platform
-includes an `offlineCacheAllowed` flag in the `/current` response:
+The encrypted offline cache is available on **every tier** — current platform
+versions send `offlineCacheAllowed: true` on all tiers, including Free. The flag
+remains in the `/current` response for compatibility with older platform builds:
 
-- `offlineCacheAllowed: false` (FREE tier) ⇒ the SDK **skips the cache write** even
-  when `offlineCache` is enabled locally.
+- `offlineCacheAllowed: false` (older platform build) ⇒ the SDK **skips the cache
+  write** even when `offlineCache` is enabled locally.
 - Flag `true` **or absent** ⇒ the SDK honors your own `offlineCache` setting
   (absent is treated as allowed for back-compat).
 
@@ -462,7 +463,7 @@ Notes:
 | `stderr`: `offline snapshot … failed integrity check … (tampered or wrong token)` | The token changed since the snapshot was written, or the file was modified. | Expected after token rotation — a fresh successful fetch rewrites it. |
 | `stderr`: `offline snapshot … is past its TTL; refusing (stale)` | Snapshot older than `ttlMillis`. | Expected; a fresh fetch rewrites it. Raise `ttlMillis` if you need a longer window. |
 | `stderr`: `offline cache write failed …` | Cache dir not writable (read-only FS, permissions). | Point `K2_CACHE_DIR`/`cacheDir` at a writable path; mount a writable volume in Docker. |
-| Offline cache never written despite `offlineCache: true` | Server is FREE tier (`offlineCacheAllowed: false`). | Upgrade to a paid tier; the offline cache is a Pro/Pro+ feature. |
+| Offline cache never written despite `offlineCache: true` | An older platform build sent `offlineCacheAllowed: false`. | Every tier allows the cache on current platform versions; update the platform. |
 | `require('@keykosh/sdk')` throws `ERR_REQUIRE_ESM` | The package is ESM-only. | Use `await import('@keykosh/sdk')` or convert your project to ESM. |
 
 ### Verifying at rest

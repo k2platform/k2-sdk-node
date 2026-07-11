@@ -31,8 +31,8 @@ _Nothing yet._
   snapshot that is AES-256-GCM encrypted, HMAC-SHA256 integrity-sealed, and
   TTL-bounded, with keys derived from the SDK token (rotating the token
   invalidates the snapshot). Binary `K2C1` format is byte-compatible with the
-  Java and Python SDKs. Honors the server-driven `offlineCacheAllowed` gate
-  (FREE tier skips the write).
+  Java and Python SDKs. Honors the server-driven `offlineCacheAllowed` flag
+  (skips the write when a server sends `false`).
 - **`K2Error`** with an HTTP `statusCode` (or `-1` for transport/config errors)
   and `isAvailabilityError()` to distinguish availability blips (transport / 5xx)
   from auth/not-found errors (401/403/404/421) that always surface.
