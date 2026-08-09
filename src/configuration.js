@@ -16,11 +16,16 @@ export class K2Configuration {
 
   /** @param {Record<string, any>} body the parsed /current response */
   static fromResponse(body) {
-    return new K2Configuration(
+    const cfg = new K2Configuration(
       body?.environment,
       body?.properties ?? {},
       body?.metadata ?? {},
     );
+    // Carried through so the SDK can stamp the local file's `_k2.org`/`_k2.app` header from
+    // what the server actually resolved, rather than from what the caller guessed.
+    cfg.organization = body?.organization;
+    cfg.application = body?.application;
+    return cfg;
   }
 
   /** @param {string} environment @param {Record<string, unknown>} properties */

@@ -9,6 +9,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 _Nothing yet._
 
+## [1.1.0] - 2026-08-03
+
+Offline modes and hot reload, per `OFFLINE_AND_HOTRELOAD_DESIGN.md`. No server upgrade is
+required: against an older platform the change stream 404s and `watch()` polls instead.
+
+### Added
+
+- **Hot reload** — `watch(env, handler)` subscribes to the platform's change stream over
+  Server-Sent Events and fires when an admin edits config, with no polling. Reconnects with
+  backoff, degrades to polling on `cacheTtlMs` when a proxy strips SSE, and refreshes the
+  local file on every push. Returns an unsubscribe function.
+- **Stable error codes** — every `K2Error` now carries a greppable `code` (`K2_UNREACHABLE`,
+  `K2_FILE_APP_MISMATCH`, …) alongside `statusCode`. `isAvailabilityError()` is now a
+  function of the code.
+- `K2_OFFLINE` / `K2_OFFLINE_CACHE` / `K2_HOT_RELOAD` / `K2_OFFLINE_MAX_AGE` environment
+  wiring, and `K2ConfigStore` as the public local-file API.
+
+### Changed
+
+- **The offline cache is now a plaintext, self-describing `k2config-<env>.json`** replacing
+  the encrypted binary `K2C1` blob. It records its own org/app/env, so two apps sharing a
+  directory fail with `K2_FILE_APP_MISMATCH` naming both instead of silently serving each
+  other's config, and it can be read and hand-edited. `_k2.managed: false` takes ownership of
+  a file and the SDK will never overwrite it.
+  **The file holds secret values in clear — gitignore `k2config-*.json`.**
+- The token-derived encryption keys are gone, so an STS workload identity (which has no
+  static token) can keep an offline file for the first time.
+- No hard TTL by default. K2C1's 24h expiry existed to bound how long secrets stayed usable on
+  disk; with hot reload keeping the file current, refusing to boot during an outage is the
+  worse failure. Set `K2_OFFLINE_MAX_AGE` to reinstate a limit.
+- A read-only filesystem no longer breaks the app: a failed write is logged once as
+  `K2_FILE_NOT_WRITABLE` and suppressed, never thrown.
+
+### Fixed
+
+- During an outage, a local file that exists but **cannot be used** now raises its own
+  diagnosis (`K2_FILE_APP_MISMATCH`, `K2_FILE_STALE`, `K2_FILE_MALFORMED`) instead of being
+  downgraded to a WARN and reported as the generic — and untrue — "no offline file exists".
+
+### Deprecated
+
+- `K2_SOURCE` (use `K2_OFFLINE`) and `K2_CACHE_DIR` (use `K2_CONFIG_DIR`). Both still work for
+  one minor release and log a warning.
+
+### Removed
+
+- `OfflineConfigCache`, `K2ConfigFileSource`, and the `K2C1` binary format. Legacy
+  `~/.k2/cache/config-<env>.json.enc` files are unlinked on the first successful write.
+
 ## [1.0.0] - 2026-07-03
 
 ### Added
@@ -39,5 +88,6 @@ _Nothing yet._
 - Hand-written TypeScript type definitions (`index.d.ts`).
 - MIT license.
 
-[Unreleased]: https://github.com/k2platform/k2-sdk-node/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/k2platform/k2-sdk-node/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/k2platform/k2-sdk-node/releases/tag/v1.1.0
 [1.0.0]: https://github.com/k2platform/k2-sdk-node/releases/tag/v1.0.0

@@ -1,9 +1,37 @@
 // Type definitions for @keykosh/sdk
 
+/**
+ * Stable error codes (OFFLINE_AND_HOTRELOAD_DESIGN.md §3). Only `K2_UNREACHABLE`,
+ * `K2_TIMEOUT` and `K2_SERVER_ERROR` fall back to the local config file — an auth failure
+ * is not an outage.
+ */
+export type K2ErrorCodeValue =
+  | 'K2_MISSING_BASE_URL'
+  | 'K2_MISSING_TOKEN'
+  | 'K2_MISSING_ENV'
+  | 'K2_INVALID_MODE'
+  | 'K2_FILE_NOT_FOUND'
+  | 'K2_FILE_MALFORMED'
+  | 'K2_FILE_APP_MISMATCH'
+  | 'K2_FILE_STALE'
+  | 'K2_FILE_UNMANAGED'
+  | 'K2_FILE_NOT_WRITABLE'
+  | 'K2_UNAUTHORIZED'
+  | 'K2_FORBIDDEN'
+  | 'K2_NOT_FOUND'
+  | 'K2_HOST_NOT_LICENSED'
+  | 'K2_UNREACHABLE'
+  | 'K2_TIMEOUT'
+  | 'K2_SERVER_ERROR'
+  | 'K2_REQUEST_FAILED';
+
+export const K2ErrorCode: Readonly<Record<string, K2ErrorCodeValue>>;
+
 export class K2Error extends Error {
+  code: K2ErrorCodeValue;
   statusCode: number;
   cause?: unknown;
-  constructor(message: string, statusCode?: number, cause?: unknown);
+  constructor(code: K2ErrorCodeValue, message: string, statusCode?: number, cause?: unknown);
   isAvailabilityError(): boolean;
 }
 
@@ -24,39 +52,49 @@ export class K2Configuration {
   toObject(): Record<string, unknown>;
 }
 
-export interface OfflineConfigCacheOptions {
-  cacheDir?: string;
-  ttlMillis?: number;
+/** The `_k2` header at the top of a `k2config-<env>.json` file. */
+export interface K2FileHeader {
+  org?: string | null;
+  app?: string | null;
+  env?: string;
+  /** True only on SDK-written files. Set it to false to take ownership; the SDK then refuses to write. */
+  managed?: boolean;
+  fetchedAt?: string;
+  sdk?: string;
 }
 
-export class OfflineConfigCache {
-  cacheDir: string;
-  ttlMillis: number;
-  constructor(opts?: OfflineConfigCacheOptions);
-  static defaultDir(): string;
-  save(environment: string, token: string, properties: Record<string, unknown>): void;
-  load(environment: string, token: string): Record<string, unknown> | null;
-}
-
-export interface K2ConfigFileSourceOptions {
-  /** Override the config dir (K2_CONFIG_DIR); else the OS default. */
+export interface K2ConfigStoreOptions {
+  /** K2_CONFIG_DIR. */
   dir?: string;
-  /** Point at one exact file (K2_CONFIG_FILE); ignores dir + the <app>.k2.json convention. */
+  /** K2_CONFIG_FILE — one exact path, wins over everything. */
   file?: string;
+  /** K2_OFFLINE_MAX_AGE in milliseconds — hard-refuse a file older than this. */
+  maxAgeMs?: number;
+  sdkVersion?: string;
 }
 
-/** Human-authored, offline-first local config source (§3b). */
-export class K2ConfigFileSource {
-  constructor(opts?: K2ConfigFileSourceOptions);
-  fileFor(app?: string): string | undefined;
-  hasFileFor(app?: string): boolean;
-  load(expectedOrg: string | undefined, expectedApp: string | undefined, env: string): Record<string, unknown> | null;
-  static defaultDir(): string;
+export interface K2FileHit {
+  properties: Record<string, unknown>;
+  header: K2FileHeader;
+  path: string;
+  ageMs?: number;
 }
 
-export type K2Source = 'file' | 'server' | 'auto';
+/**
+ * The local `k2config-<env>.json` store. Resolution order: `$K2_CONFIG_FILE`,
+ * `./k2config-<env>.json`, `$K2_CONFIG_DIR/k2config-<env>.json`, `~/.k2/config/k2config-<env>.json`.
+ */
+export class K2ConfigStore {
+  constructor(opts?: K2ConfigStoreOptions);
+  candidates(environment: string): string[];
+  resolve(environment: string): string | undefined;
+  writeTarget(environment: string): string;
+  load(environment: string, opts?: { app?: string; required?: boolean }): K2FileHit | null;
+  save(environment: string, properties: Record<string, unknown>, meta?: { org?: string; app?: string }): string | undefined;
+  static unlinkLegacy(environment: string): void;
+}
 
-/** A signed sts:GetCallerIdentity envelope relayed to AWS STS by k2 (§1a). */
+/** A signed sts:GetCallerIdentity envelope relayed to AWS STS by k2. */
 export interface SignedStsRequest {
   url: string;
   headers: Record<string, string[]>;
@@ -74,34 +112,40 @@ export function signGetCallerIdentity(
 ): SignedStsRequest;
 
 export interface K2ClientOptions {
-  /** Platform URL (required unless source==='file'). */
+  /** Platform URL (required unless `offline`). */
   baseUrl?: string;
-  /** SDK token — or use tokenEnc / source==='file'. */
+  /** SDK token — or use tokenEnc / sts / offline. */
   token?: string;
   /** KMS-encrypted token ciphertext (K2_TOKEN_ENC), decrypted at first use. */
   tokenEnc?: string;
   /** Override the tokenEnc decryptor (defaults to AWS KMS). */
   tokenDecryptor?: (ciphertextBase64: string) => Promise<string> | string;
-  /** Org slug (required for the file source). */
+  /** Org slug — stamped into the local file's `_k2.org`. */
   org?: string;
-  /** App slug — the k2 slug, NOT the repo name (org tokens / file source). */
+  /** App slug — optional; when set, validated against the file's `_k2.app`. */
   app?: string;
-  /** Resolution mode: file | server | auto (default). */
-  source?: K2Source;
-  /** File-source dir (K2_CONFIG_DIR). */
+  /** true ⇒ never contact the server; the local file is the source of truth. Default false. */
+  offline?: boolean;
+  /** Keep a local `k2config-<env>.json` at all. Default true. */
+  offlineCache?: boolean;
+  /** Subscribe to the change stream in `watch()`. Default: true when `offline` is false. */
+  hotReload?: boolean;
+  /** K2_CONFIG_DIR. */
   configDir?: string;
-  /** Exact file (K2_CONFIG_FILE). */
+  /** K2_CONFIG_FILE — one exact path. */
   configFile?: string;
-  /** Pre-built file source (else built from configDir/configFile). */
-  fileSource?: K2ConfigFileSource;
-  /** Authenticate with an AWS STS workload identity (§1a) — no token. Org-scoped, so `app` is required. */
+  /** Hard-refuse a local file older than this, e.g. `'7d'` or a millisecond count. */
+  offlineMaxAge?: string | number;
+  /** Authenticate with an AWS STS workload identity — no token. Org-scoped, so `app` is required. */
   sts?: boolean;
   /** Custom STS signer (defaults to awsStsSigner when `sts` is true). */
   stsSigner?: () => Promise<SignedStsRequest>;
   env?: string;
   requestTimeoutMs?: number;
+  /** In-memory TTL, and the `watch()` polling interval when the stream is unavailable. Default 300000. */
   cacheTtlMs?: number;
-  offlineCache?: boolean | OfflineConfigCache;
+  /** Where the SDK's INFO/WARN lines go. Default: stderr. */
+  logger?: (line: string) => void;
 }
 
 export class K2Client {
@@ -110,16 +154,22 @@ export class K2Client {
   defaultEnvironment?: string;
   organization?: string;
   application?: string;
-  source: K2Source;
+  offline: boolean;
+  offlineCacheEnabled: boolean;
+  hotReload: boolean;
+  store?: K2ConfigStore;
   constructor(options: K2ClientOptions);
   getConfiguration(environment?: string): Promise<K2Configuration>;
   getCachedConfiguration(environment?: string): Promise<K2Configuration>;
   getProperty(environment: string, key: string): Promise<unknown>;
   getString(environment: string, key: string, fallback?: string): Promise<string | undefined>;
+  /** Subscribe to config changes; returns an unsubscribe function. */
+  watch(environment?: string, handler?: (config: K2Configuration) => void): () => void;
 }
 
 /**
  * Build from options, falling back to env vars: K2_BASE_URL, K2_TOKEN, K2_TOKEN_ENC, K2_ENV,
- * K2_ORG, K2_APP, K2_SOURCE, K2_CONFIG_DIR, K2_CONFIG_FILE.
+ * K2_ORG, K2_APP, K2_OFFLINE, K2_OFFLINE_CACHE, K2_HOT_RELOAD, K2_CONFIG_DIR, K2_CONFIG_FILE,
+ * K2_OFFLINE_MAX_AGE, K2_CACHE_TTL, K2_STS_ENABLED.
  */
 export function createClient(options?: Partial<K2ClientOptions>): K2Client;
