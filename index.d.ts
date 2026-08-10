@@ -33,7 +33,12 @@ export class K2Error extends Error {
   cause?: unknown;
   constructor(code: K2ErrorCodeValue, message: string, statusCode?: number, cause?: unknown);
   isAvailabilityError(): boolean;
+  /** `CODE: reason` for logs — names the underlying transport failure when there was one. */
+  readonly outageDetail: string;
 }
+
+/** Innermost reason for a transport rejection — unwraps `fetch`'s opaque `fetch failed`. */
+export function causeDetail(err: unknown): string;
 
 export class K2Configuration {
   environment: string;

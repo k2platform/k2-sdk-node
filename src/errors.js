@@ -39,6 +39,26 @@ export const K2ErrorCode = Object.freeze({
   REQUEST_FAILED: 'K2_REQUEST_FAILED',
 });
 
+/**
+ * A readable reason for a raw transport rejection.
+ *
+ * `fetch` reports every transport failure as the same `TypeError: fetch failed` and puts the
+ * real reason on `.cause`, so a TLS verification failure, a DNS miss and a refused connection
+ * are indistinguishable without unwrapping it. Returns the innermost message, prefixed with the
+ * OpenSSL/libuv code (`CERT_HAS_EXPIRED`, `ENOTFOUND`, …) when one is present.
+ *
+ * @param {unknown} err @returns {string}
+ */
+export function causeDetail(err) {
+  let current = err;
+  for (let depth = 0; depth < 4 && current && current.cause && current.cause !== current; depth += 1) {
+    current = current.cause;
+  }
+  if (!current) return String(err);
+  const message = current.message || String(current);
+  return current.code ? `${current.code}: ${message}` : message;
+}
+
 /** The only codes eligible for local-file fallback — everything else is a real failure. */
 const AVAILABILITY_CODES = new Set([
   K2ErrorCode.UNREACHABLE,
@@ -74,5 +94,23 @@ export class K2Error extends Error {
    */
   isAvailabilityError() {
     return AVAILABILITY_CODES.has(this.code);
+  }
+
+  /**
+   * A short `CODE: reason` for logs, naming the underlying transport failure when there was one.
+   *
+   * The degraded paths — serving the local file, or reporting that the file was unusable — used
+   * to log the code alone. `K2_UNREACHABLE` covers a DNS failure, a refused connection and a
+   * **TLS verification failure** alike, so the operator saw "unreachable" for what was really an
+   * expired certificate or an internal CA missing from `NODE_EXTRA_CA_CERTS`, with nothing to
+   * tell them apart. That is a misconfiguration wearing an outage's clothes.
+   *
+   * Falls back to the bare code when there is no cause to name (a 5xx, say).
+   *
+   * @returns {string}
+   */
+  get outageDetail() {
+    if (this.cause === undefined || this.cause instanceof K2Error) return this.code;
+    return `${this.code}: ${causeDetail(this.cause)}`;
   }
 }

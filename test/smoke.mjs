@@ -247,6 +247,27 @@ function fakeK2({ properties = { k: 'v' }, status = 200, org = 'acme', app = 'bi
   ok('during an outage an unusable file raises its OWN code, not K2_UNREACHABLE');
 }
 
+// --- the degraded log names the transport failure, not just the code ---
+{
+  // K2_UNREACHABLE covers a DNS failure, a refused connection and a rejected certificate
+  // alike. Logging the code alone reports a misconfiguration as an outage — and the file
+  // fallback then hides it by succeeding. `fetch` makes this worse: every transport failure
+  // arrives as the same opaque `TypeError: fetch failed`, with the real reason on `.cause`.
+  const fetchFailed = new TypeError('fetch failed');
+  fetchFailed.cause = Object.assign(new Error('self-signed certificate'),
+    { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' });
+  const tls = new K2Error(K2ErrorCode.UNREACHABLE, 'unreachable', -1, fetchFailed);
+  assert.ok(tls.outageDetail.startsWith(`${K2ErrorCode.UNREACHABLE}:`), 'keep the code');
+  assert.ok(tls.outageDetail.includes('DEPTH_ZERO_SELF_SIGNED_CERT'),
+    'a rejected certificate must be named, not folded into a bare K2_UNREACHABLE');
+  assert.ok(!tls.outageDetail.includes('fetch failed'),
+    "fetch's opaque wrapper must be unwrapped, not reported");
+
+  assert.strictEqual(new K2Error(K2ErrorCode.SERVER_ERROR, '5xx').outageDetail,
+    K2ErrorCode.SERVER_ERROR, 'with no cause to name, fall back to the bare code');
+  ok('the degraded log names the transport failure (TLS, DNS), not just the code');
+}
+
 // --- auth failures are never served from the file ---
 {
   for (const [status, code] of [[401, K2ErrorCode.UNAUTHORIZED], [403, K2ErrorCode.FORBIDDEN],

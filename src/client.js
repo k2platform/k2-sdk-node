@@ -1,4 +1,4 @@
-import { K2Error, K2ErrorCode } from './errors.js';
+import { K2Error, K2ErrorCode, causeDetail } from './errors.js';
 import { K2Configuration } from './configuration.js';
 import { K2ConfigStore, parseDuration, humanAge } from './configStore.js';
 import { kmsDecrypt } from './kmsDecrypt.js';
@@ -154,7 +154,7 @@ export class K2Client {
         const hit = this._loadForFallback(environment, e);
         if (hit) {
           this._warn(
-            `K2: ${this.baseUrl} unreachable (${e.code}) — serving `
+            `K2: ${this.baseUrl} unreachable (${e.outageDetail}) — serving `
             + `${Object.keys(hit.properties).length} keys for env '${environment}' from ${hit.path} `
             + `(written ${humanAge(hit.ageMs)} ago)`);
           return K2Configuration.fromProperties(environment, hit.properties);
@@ -330,7 +330,7 @@ export class K2Client {
       if (!(e instanceof K2Error)) throw e;
       throw new K2Error(
         e.code,
-        `${e.message}\nThe platform at ${this.baseUrl} was also unreachable (${outage.code}), so `
+        `${e.message}\nThe platform at ${this.baseUrl} was also unreachable (${outage.outageDetail}), so `
         + 'this file was the last-known-good the SDK tried to fall back to.',
         e.statusCode, e);
     }
@@ -457,7 +457,7 @@ export class K2Client {
         timedOut ? K2ErrorCode.TIMEOUT : K2ErrorCode.UNREACHABLE,
         timedOut
           ? `K2: ${url} did not respond within ${this.requestTimeoutMs}ms.`
-          : `K2: ${url} is unreachable (${e.message}).`,
+          : `K2: ${url} is unreachable (${causeDetail(e)}).`,
         -1, e);
     } finally {
       clearTimeout(timer);
