@@ -23,6 +23,7 @@ URL and no callback home: `baseUrl` is always required.
 10. [CommonJS vs ESM](#10-commonjs-vs-esm)
 11. [Docker / environment-variable usage](#11-docker--environment-variable-usage)
 12. [Troubleshooting](#12-troubleshooting)
+13. [Cross-language differences](#13-cross-language-differences)
 
 ---
 
@@ -237,6 +238,7 @@ const all = cfg.toObject();          // plain object snapshot
 |---|---|---|---|
 | `baseUrl` | `string` | — (**required**) | Your platform URL, e.g. `http://localhost:8080` or `https://k2.acme.com`. Trailing slashes are stripped. No vendor default. Falls back to `K2_BASE_URL` via `createClient`. |
 | `token` | `string` | — (**required**) | The SDK token minted in the admin UI → Tokens. The one secret — never commit it. Falls back to `K2_TOKEN` via `createClient`. |
+| `tokenFile` | `string` | `undefined` | Path to a file holding the token (Docker/Kubernetes secret mount). Used only when `token` is blank. Falls back to `K2_TOKEN_FILE` via `createClient`. See [credential resolution](#credential-resolution). |
 | `env` | `string` | `undefined` | Default environment used by the no-arg `getConfiguration` / `getCachedConfiguration`. Falls back to `K2_ENV` via `createClient`. If unset, no-arg reads throw. |
 | `requestTimeoutMs` | `number` | `10000` | Per-request timeout in milliseconds. On timeout the request is aborted and surfaces as an availability `K2Error` (`statusCode -1`). |
 | `cacheTtlMs` | `number` | `300000` | In-memory TTL used by `getCachedConfiguration`, and the `watch()` polling interval when the change stream is unavailable. `0` disables the TTL cache. |
@@ -259,6 +261,7 @@ All are read by `createClient` (explicit options win).
 |---|---|
 | `K2_BASE_URL` | Platform URL, e.g. `https://k2.acme.com`. |
 | `K2_TOKEN` | SDK token (the one secret — never commit it). |
+| `K2_TOKEN_FILE` | Path to a file holding the token — the Docker/Kubernetes secret-mount shape. **Since 1.2.0.** |
 | `K2_TOKEN_ENC` | KMS-encrypted token ciphertext, decrypted at first use. |
 | `K2_ENV` | Default environment for the no-arg reads. |
 | `K2_ORG` / `K2_APP` | Org and app slugs. |
@@ -277,6 +280,32 @@ All are read by `createClient` (explicit options win).
 |---|---|---|
 | `K2_SOURCE` | `K2_OFFLINE` | `file`→`true`, `server`→`false`, `auto`→`true` iff a file exists for the env |
 | `K2_CACHE_DIR` | `K2_CONFIG_DIR` | direct |
+
+### Credential resolution
+
+The first of these that is set wins:
+
+1. `token` passed to `createClient` / `new K2Client`;
+2. `K2_TOKEN`;
+3. `K2_TOKEN_FILE` — **since 1.2.0**;
+4. `K2_TOKEN_ENC`.
+
+(`sts` / `K2_STS_ENABLED` is a different mechanism — an AWS workload identity instead of a static
+token — and is not part of this chain.)
+
+`K2_TOKEN_FILE` exists for mounted secrets: Docker `secrets:`, a Kubernetes `Secret` mounted as a
+volume, or a Vault agent template. The file's contents are **trimmed** of leading and trailing
+whitespace, so the trailing newline such a mount almost always carries is harmless. It is read
+**once**, when the client resolves its token — not per request — so rotating the file needs a
+restart or a fresh client.
+
+A path that is **missing, unreadable, or empty after trimming** raises `K2_TOKEN_FILE_UNREADABLE`
+naming the path. It never falls through silently to "no token": that would surface as
+`K2_MISSING_TOKEN` and point you at `K2_TOKEN`, which was never the problem.
+
+> On `@keykosh/sdk` **1.1.x and earlier the variable is ignored entirely**, so an app relying on it
+> fails at construction with `K2_MISSING_TOKEN`. The Java and Python SDKs honour it from
+> `k2-sdk-java` 1.1.1 and `keykosh-sdk` 1.2.0 respectively.
 
 ---
 
@@ -321,7 +350,8 @@ deployment fails immediately rather than an hour later on the first read.
 | Code | Meaning |
 |---|---|
 | `K2_MISSING_BASE_URL` | no `baseUrl` and no `K2_BASE_URL` (and not `offline`) |
-| `K2_MISSING_TOKEN` | no `token`, `tokenEnc` or `sts` credential |
+| `K2_MISSING_TOKEN` | no `token`, `tokenFile`, `tokenEnc` or `sts` credential |
+| `K2_TOKEN_FILE_UNREADABLE` | `tokenFile` / `K2_TOKEN_FILE` names a file that is missing, unreadable, or empty once trimmed. Never downgraded to `K2_MISSING_TOKEN` — the operator named a file, so the file is what the error reports |
 | `K2_INVALID_MODE` | `offline: true` with `offlineCache: false` — contradictory |
 | `K2_MISSING_ENV` | no environment passed and no `K2_ENV`. **Raised on read, not construction** — one client can legitimately serve several environments via `getConfiguration(env)`, so requiring a default up front would break that API. |
 
@@ -346,7 +376,12 @@ server: a broken or foreign file is a bug to fix, not an outage to route around.
 | `K2_FORBIDDEN` | 403 | token has no access to that environment |
 | `K2_NOT_FOUND` | 404 | no config for that environment/key |
 | `K2_HOST_NOT_LICENSED` | 421 | `baseUrl` host doesn't match the platform's licensed host (`K2_PUBLIC_HOST`) |
-| `K2_REQUEST_FAILED` | other 4xx | an unexpected non-2xx; reachable and refusing, so still no fallback |
+
+**Other** — reachable and refusing, for a reason none of the above names.
+
+| Code | `statusCode` | Meaning |
+|---|---|---|
+| `K2_REQUEST_FAILED` | an unexpected non-2xx (a 400 or 429, say) | the residual bucket. Like the auth codes it never serves the local file; **unlike** them it says nothing about your credential, so don't treat it as a token problem |
 
 **Availability** — the platform could not be reached. These, and only these, serve the local
 file when one is present.
@@ -375,7 +410,7 @@ One plaintext file per environment, serving both personas from §0:
     "env": "prod",
     "managed": true,
     "fetchedAt": "2026-08-03T18:04:11Z",
-    "sdk": "node/1.1.0"
+    "sdk": "node/1.2.0"
   },
   "properties": {
     "db.url": "jdbc:postgresql://localhost:5432/billing",
@@ -399,11 +434,16 @@ $K2_CONFIG_FILE                     exact path — and nothing else is consulted
 $K2_CONFIG_DIR/k2config-<env>.json  or, when unset, ~/.k2/config/k2config-<env>.json
 ```
 
-**Naming an explicit location is exclusive.** `K2_CONFIG_FILE` means *that* file alone;
-setting `K2_CONFIG_DIR` replaces the `~/.k2/config` default rather than preceding it. A stale
-file in your home directory must never quietly satisfy a read that should have failed loudly.
-The repo-local path stays in the chain either way, because a repo is per-app and so can never
-hold a foreign app's file.
+**Naming an explicit location is exclusive of the machine default — not of the working
+directory.** `K2_CONFIG_FILE` means *that* file and nothing else. `K2_CONFIG_DIR` **replaces**
+`~/.k2/config` rather than preceding it, so a stale file in a home directory can never quietly
+satisfy a read that should have failed loudly — but it does **not** suppress
+`./k2config-<env>.json`, which is always searched first. Only `K2_CONFIG_FILE` does that. The
+repo-local candidate is kept deliberately: a repo is per-app, so it can't hold a foreign app's
+file. If your process's working directory might contain a `k2config-<env>.json` you don't want
+used, point `K2_CONFIG_FILE` at the exact file rather than setting a directory.
+
+All three K2 SDKs order these candidates identically.
 
 The SDK never *creates* a repo-local file — that is your deliberate `cp` (see below).
 
@@ -601,10 +641,28 @@ docker run --rm \
   myapp:latest
 ```
 
+To keep the token out of the process environment entirely, mount it as a file and name the path
+instead (**1.2.0+**):
+
+```yaml
+# docker-compose.yml
+services:
+  my-app:
+    image: myapp:latest
+    environment:
+      K2_BASE_URL: "https://k2.acme.com"
+      K2_ENV: "prod"
+      K2_TOKEN_FILE: "/run/secrets/k2_token"
+    secrets: [k2_token]
+secrets:
+  k2_token:
+    file: ./k2.token        # never commit this file
+```
+
 Notes:
 
 - **Never bake the token into the image** — inject `K2_TOKEN` at runtime (env, Docker
-  secret, or your orchestrator's secret store).
+  secret, or your orchestrator's secret store), or mount it and set `K2_TOKEN_FILE`.
 - To make the offline file survive container restarts, mount a **volume** at
   `K2_CONFIG_DIR`. Without a persistent mount, each new container starts with no
   last-known-good config and a platform outage at boot has nothing to fall back to.
@@ -627,7 +685,8 @@ text.
 | Code / symptom | Likely cause | Fix |
 |---|---|---|
 | `K2_MISSING_BASE_URL` at construction | No `baseUrl` and no `K2_BASE_URL`. | Pass `baseUrl` or set `K2_BASE_URL`. (Not needed with `offline: true`.) |
-| `K2_MISSING_TOKEN` at construction | No `token`, `tokenEnc` or `sts`. | Pass `token` or set `K2_TOKEN`. |
+| `K2_MISSING_TOKEN` at construction | No `token`, `tokenFile`, `tokenEnc` or `sts`. | Pass `token` or set `K2_TOKEN`. If `K2_TOKEN_FILE` *is* set, check the SDK version — 1.1.x ignores it. |
+| `K2_TOKEN_FILE_UNREADABLE` at construction | The path doesn't exist (Secret not mounted, or mounted elsewhere), the process can't read it (permissions / `runAsUser`), or it is blank. | The error names the path — check the mount, the file mode, and that the Secret key isn't empty. |
 | `K2_INVALID_MODE` at construction | `offline: true` with `offlineCache: false`. | Contradictory — offline mode *needs* a file. Drop one of the two. |
 | `K2_MISSING_ENV` on a read | No-arg read with no `env`/`K2_ENV`. | Set `env`, or pass the environment to the call. |
 | `K2_UNAUTHORIZED` / `K2_FORBIDDEN` | Bad or expired token, or the token isn't scoped to that environment. | Re-mint the token in the admin UI → Tokens; check the environment scope. |
@@ -653,3 +712,43 @@ cat ~/.k2/config/k2config-prod.json | jq '._k2'   # which app/env/when, and mana
 
 Remember it holds secret values in clear on the token read path: keep it gitignored
 (`k2config-*.json`) and treat it like any other credential-bearing file.
+
+---
+
+## 13. Cross-language differences
+
+The three K2 SDKs — `@keykosh/sdk` (Node), `keykosh-sdk` (Python) and
+`com.k2platform:k2-sdk-java` — share one contract: the same environment variables, the same
+credential precedence, the same error **codes**, the same local file format and resolution order,
+and the same read endpoints. Env-var bootstrap is shared too: `createClient()` here,
+`create_client()` in Python, and `K2Client.fromEnv()` in Java (since 1.1.1) read the same variable
+set. Five differences are deliberate and are not going to be reconciled, so check these before
+copying a snippet between languages.
+
+| | Node | Python | Java |
+|---|---|---|---|
+| Exception type | `K2Error` | `K2Error` | **`K2Exception`** |
+| Error-code classes | prose (§7) | prose | `K2ErrorCode.Kind` enum |
+| `snapshot(env)` — raw property map | — | — | ✅ |
+| `getOfflineCacheAllowed()` | — | — | ✅ |
+| Deprecated `K2_SOURCE` / `K2_CACHE_DIR` aliases | honoured (WARN) | honoured (WARN) | **not honoured** by `fromEnv()` |
+| Runtime dependencies | none | none | Jackson |
+
+- **Catch `K2Error` here, `K2Exception` on Java.** Renaming either would be a breaking change for
+  a cosmetic gain, so any cross-language instruction to "catch `K2Error`" is wrong in one of the
+  three. The `code` values are identical, so a runbook keyed on codes travels unchanged.
+- **There is no `Kind` enum in this SDK.** Java exposes `K2ErrorCode.kind()`
+  (`CONFIG`/`FILE`/`AUTH`/`AVAILABILITY`/`OTHER`); here the same four-plus-one grouping is
+  documented in §7 and the only programmatic split is `isAvailabilityError()` — the one that
+  decides whether the local file may be served. Branch on the code otherwise.
+- **`snapshot(env)` and `getOfflineCacheAllowed()` are Java-only.** `snapshot` returns the raw
+  property map that Java's Spring `PropertySource` layers in; use `cfg.toObject()` for the
+  equivalent here. `getOfflineCacheAllowed()` reads a **vestigial** server response field (always
+  `true`; no SDK acts on it, and the offline file is available on every licence tier) — this
+  SDK's `K2Configuration` has no such property.
+- **This SDK honours the deprecated `K2_SOURCE` / `K2_CACHE_DIR` aliases; Java's `fromEnv()` does
+  not.** They still work here (with a WARN) for one more minor release. A container spec that
+  relies on them will not configure the Java SDK — move to `K2_OFFLINE` and `K2_CONFIG_DIR`, which
+  all three read.
+- **"Zero-dependency" describes this SDK and the Python one.** Java's core needs Jackson, so don't
+  carry the phrase across.

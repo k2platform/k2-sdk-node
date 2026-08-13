@@ -5,7 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import {
   K2Configuration, K2Client, K2ConfigStore, K2Error, K2ErrorCode,
-  signGetCallerIdentity,
+  createClient, signGetCallerIdentity,
 } from '../src/index.js';
 
 let passed = 0;
@@ -212,6 +212,69 @@ function fakeK2({ properties = { k: 'v' }, status = 200, org = 'acme', app = 'bi
   const c = new K2Client({ baseUrl: 'http://localhost:8080/', token: 't', env: 'prod', offlineCache: false });
   assert.strictEqual(c.baseUrl, 'http://localhost:8080', 'trailing slash stripped');
   ok('K2_MISSING_BASE_URL / K2_MISSING_TOKEN are raised at construction');
+}
+
+// --- K2_TOKEN_FILE: the secret-mount credential ---
+{
+  const dir = tmp('tokenfile');
+  const secret = path.join(dir, 'k2_token');
+  // A mounted secret almost always ends in a newline; a token never has meaningful
+  // surrounding whitespace, so the file contents are stripped before use.
+  fs.writeFileSync(secret, '  k2_live_from_file\n');
+
+  const fromFile = new K2Client({ baseUrl: 'http://x', tokenFile: secret, offlineCache: false });
+  assert.strictEqual(fromFile.token, 'k2_live_from_file', 'file contents are stripped');
+  ok('K2_TOKEN_FILE is read at construction and stripped of surrounding whitespace');
+
+  // Precedence: explicit token → K2_TOKEN → K2_TOKEN_FILE → K2_TOKEN_ENC.
+  const explicit = new K2Client({
+    baseUrl: 'http://x', token: 'tok_explicit', tokenFile: secret, tokenEnc: 'Y2lwaGVy',
+    offlineCache: false,
+  });
+  assert.strictEqual(explicit.token, 'tok_explicit', 'an explicit token wins over the file');
+
+  const overEnc = new K2Client({
+    baseUrl: 'http://x', tokenFile: secret, tokenEnc: 'Y2lwaGVy', offlineCache: false,
+  });
+  assert.strictEqual(overEnc.token, 'k2_live_from_file', 'the file wins over K2_TOKEN_ENC');
+  assert.strictEqual(await overEnc._token(), 'k2_live_from_file',
+    'and the KMS round trip is never made');
+
+  const env = { K2_BASE_URL: 'http://x', K2_TOKEN: 'tok_env', K2_TOKEN_FILE: secret };
+  const saved = {};
+  for (const k of Object.keys(env)) { saved[k] = process.env[k]; process.env[k] = env[k]; }
+  try {
+    assert.strictEqual(createClient({ offlineCache: false }).token, 'tok_env',
+      'K2_TOKEN wins over K2_TOKEN_FILE');
+    delete process.env.K2_TOKEN;
+    assert.strictEqual(createClient({ offlineCache: false }).token, 'k2_live_from_file',
+      'K2_TOKEN_FILE is read by createClient when K2_TOKEN is unset');
+  } finally {
+    for (const k of Object.keys(env)) {
+      if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k];
+    }
+  }
+  ok('credential precedence: token → K2_TOKEN → K2_TOKEN_FILE → K2_TOKEN_ENC');
+
+  // A named file that holds no token must say so. Falling through to the generic
+  // K2_MISSING_TOKEN would hide the actual fault: the mount is wrong, not absent.
+  const missing = caught(() => new K2Client({
+    baseUrl: 'http://x', tokenFile: path.join(dir, 'nope'), offlineCache: false,
+  }));
+  assert.strictEqual(missing.code, K2ErrorCode.TOKEN_FILE_UNREADABLE);
+  assert.ok(missing.message.includes(path.join(dir, 'nope')), 'the message names the path');
+  assert.ok(missing.message.includes('K2_TOKEN_FILE'), 'and the variable');
+
+  const blank = path.join(dir, 'blank');
+  fs.writeFileSync(blank, '\n  \n');
+  const empty = caught(() => new K2Client({ baseUrl: 'http://x', tokenFile: blank, offlineCache: false }));
+  assert.strictEqual(empty.code, K2ErrorCode.TOKEN_FILE_UNREADABLE, 'empty once stripped is unreadable');
+  assert.ok(/empty/.test(empty.message), 'and says which of the two it was');
+  ok('an unreadable or empty K2_TOKEN_FILE raises K2_TOKEN_FILE_UNREADABLE, never a silent fallthrough');
+
+  assert.ok(caught(() => new K2Client({ baseUrl: 'http://x', offlineCache: false }))
+    .message.includes('K2_TOKEN_FILE'), 'K2_MISSING_TOKEN must offer the file as an option');
+  ok('K2_MISSING_TOKEN names K2_TOKEN_FILE among the ways to supply a credential');
 }
 
 // --- server read writes the file; unreachable server serves it ---

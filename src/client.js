@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { K2Error, K2ErrorCode, causeDetail } from './errors.js';
 import { K2Configuration } from './configuration.js';
 import { K2ConfigStore, parseDuration, humanAge } from './configStore.js';
@@ -5,7 +6,7 @@ import { kmsDecrypt } from './kmsDecrypt.js';
 import { awsStsSigner } from './stsSigner.js';
 import { openConfigStream } from './stream.js';
 
-const SDK_VERSION = 'node/1.1.0';
+const SDK_VERSION = 'node/1.2.0';
 const DEFAULT_CACHE_TTL_MS = 300_000;
 
 /**
@@ -35,7 +36,8 @@ export class K2Client {
   /**
    * @param {object} options
    * @param {string} [options.baseUrl]      platform URL (required unless offline)
-   * @param {string} [options.token]        SDK token (or tokenEnc / sts / offline)
+   * @param {string} [options.token]        SDK token (or tokenFile / tokenEnc / sts / offline)
+   * @param {string} [options.tokenFile]    file holding the token (K2_TOKEN_FILE), for secret mounts
    * @param {string} [options.tokenEnc]     KMS-encrypted token ciphertext (K2_TOKEN_ENC)
    * @param {(ct:string)=>Promise<string>} [options.tokenDecryptor] override for tokenEnc
    * @param {string} [options.org]          org slug — stamped into the file's `_k2.org`
@@ -78,6 +80,18 @@ export class K2Client {
     this.stsSigner = options.stsSigner || (options.sts ? awsStsSigner : undefined);
     this.baseUrl = options.baseUrl ? String(options.baseUrl).replace(/\/+$/, '') : undefined;
     this.token = options.token || undefined;
+
+    // Credential precedence: explicit token → K2_TOKEN_FILE → K2_TOKEN_ENC. (K2_TOKEN is bound
+    // onto `token` by createClient, so it shares the first rung.)
+    //
+    // The file is read even in offline mode: naming an unreadable file is a misconfiguration
+    // worth reporting wherever it happens, and reading it costs one syscall. K2_TOKEN_ENC is
+    // different — decrypting it is a KMS round trip, so it stays lazy and offline mode, which is
+    // fully local, never reaches it.
+    if (!this.token && options.tokenFile) {
+      this.token = readTokenFile(options.tokenFile);
+    }
+
     this._tokenEnc = options.tokenEnc || undefined;
     this._tokenDecryptor = options.tokenDecryptor || kmsDecrypt;
     this._tokenPromise = undefined;
@@ -94,7 +108,8 @@ export class K2Client {
       if (!this.token && !this._tokenEnc && !this.stsSigner) {
         throw new K2Error(
           K2ErrorCode.MISSING_TOKEN,
-          'K2: no token configured. Set K2_TOKEN, or K2_TOKEN_ENC, or pass token:.\n'
+          'K2: no token configured. Set K2_TOKEN, or K2_TOKEN_FILE, or K2_TOKEN_ENC, or pass '
+          + 'token:.\n'
           + `Reading from ${this.baseUrl} needs a token minted in Admin → Tokens, scoped to this `
           + 'app and environment.');
       }
@@ -363,7 +378,11 @@ export class K2Client {
 
   _warn(msg) { this._log(msg); }
 
-  /** Resolve the effective token once (plaintext, or K2_TOKEN_ENC decrypted via KMS). */
+  /**
+   * Resolve the effective token once (plaintext, K2_TOKEN_FILE, or K2_TOKEN_ENC decrypted via
+   * KMS). The file rung is already resolved at construction — a named-but-unreadable secret
+   * mount must break at boot, not on the first read an hour later.
+   */
   async _token() {
     if (this.token) return this.token;
     if (this._tokenEnc) {
@@ -373,7 +392,7 @@ export class K2Client {
     }
     throw new K2Error(
       K2ErrorCode.MISSING_TOKEN,
-      'K2: no token configured. Set K2_TOKEN, or K2_TOKEN_ENC, or pass token:.');
+      'K2: no token configured. Set K2_TOKEN, or K2_TOKEN_FILE, or K2_TOKEN_ENC, or pass token:.');
   }
 
   _currentPath(environment) {
@@ -510,7 +529,7 @@ export class K2Client {
 /**
  * Build a K2Client from explicit options or environment variables. Options override env vars.
  *
- * Env: K2_BASE_URL, K2_TOKEN, K2_TOKEN_ENC, K2_ENV, K2_ORG, K2_APP, K2_OFFLINE,
+ * Env: K2_BASE_URL, K2_TOKEN, K2_TOKEN_FILE, K2_TOKEN_ENC, K2_ENV, K2_ORG, K2_APP, K2_OFFLINE,
  * K2_OFFLINE_CACHE, K2_HOT_RELOAD, K2_CONFIG_DIR, K2_CONFIG_FILE, K2_OFFLINE_MAX_AGE,
  * K2_CACHE_TTL, K2_STS_ENABLED.
  *
@@ -528,6 +547,7 @@ export function createClient(options = {}) {
     ...options,
     baseUrl: options.baseUrl ?? env.K2_BASE_URL,
     token: options.token ?? env.K2_TOKEN,
+    tokenFile: options.tokenFile ?? env.K2_TOKEN_FILE,
     tokenEnc: options.tokenEnc ?? env.K2_TOKEN_ENC,
     env: options.env ?? env.K2_ENV,
     org: options.org ?? env.K2_ORG,
@@ -542,6 +562,39 @@ export function createClient(options = {}) {
     sts: options.sts ?? (env.K2_STS_ENABLED === 'true' || env.K2_STS_ENABLED === '1'),
   };
   return new K2Client(merged);
+}
+
+/**
+ * The token held in `file`, stripped of surrounding whitespace.
+ *
+ * Docker and Kubernetes secret mounts almost always end in a newline, and a token never has
+ * meaningful surrounding whitespace, so the contents are stripped before use.
+ *
+ * A file that cannot be read, or that is empty once stripped, is a `K2_TOKEN_FILE_UNREADABLE` —
+ * never a silent fallthrough to "no token". The operator named a file; if it does not hold a
+ * token, that is the failure worth reporting, not the generic missing-token message it would
+ * otherwise become.
+ *
+ * @param {string} file @returns {string} the token, never blank
+ */
+function readTokenFile(file) {
+  let contents;
+  try {
+    contents = readFileSync(file, 'utf8');
+  } catch (e) {
+    throw new K2Error(
+      K2ErrorCode.TOKEN_FILE_UNREADABLE,
+      `K2: the token file '${file}' could not be read (${e.message}).\n`
+      + 'K2_TOKEN_FILE must name a readable file containing the SDK token.', -1, e);
+  }
+  const token = contents.trim();
+  if (!token) {
+    throw new K2Error(
+      K2ErrorCode.TOKEN_FILE_UNREADABLE,
+      `K2: the token file '${file}' is empty.\n`
+      + 'K2_TOKEN_FILE must name a file containing the SDK token.');
+  }
+  return token;
 }
 
 /**

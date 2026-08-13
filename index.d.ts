@@ -8,6 +8,7 @@
 export type K2ErrorCodeValue =
   | 'K2_MISSING_BASE_URL'
   | 'K2_MISSING_TOKEN'
+  | 'K2_TOKEN_FILE_UNREADABLE'
   | 'K2_MISSING_ENV'
   | 'K2_INVALID_MODE'
   | 'K2_FILE_NOT_FOUND'
@@ -119,8 +120,14 @@ export function signGetCallerIdentity(
 export interface K2ClientOptions {
   /** Platform URL (required unless `offline`). */
   baseUrl?: string;
-  /** SDK token — or use tokenEnc / sts / offline. */
+  /** SDK token — or use tokenFile / tokenEnc / sts / offline. */
   token?: string;
+  /**
+   * Path to a file holding the token (K2_TOKEN_FILE), for Docker/Kubernetes secret mounts.
+   * Used only when `token` is unset; read once at construction and stripped of surrounding
+   * whitespace. Unreadable or empty ⇒ `K2_TOKEN_FILE_UNREADABLE`.
+   */
+  tokenFile?: string;
   /** KMS-encrypted token ciphertext (K2_TOKEN_ENC), decrypted at first use. */
   tokenEnc?: string;
   /** Override the tokenEnc decryptor (defaults to AWS KMS). */
@@ -173,8 +180,8 @@ export class K2Client {
 }
 
 /**
- * Build from options, falling back to env vars: K2_BASE_URL, K2_TOKEN, K2_TOKEN_ENC, K2_ENV,
- * K2_ORG, K2_APP, K2_OFFLINE, K2_OFFLINE_CACHE, K2_HOT_RELOAD, K2_CONFIG_DIR, K2_CONFIG_FILE,
- * K2_OFFLINE_MAX_AGE, K2_CACHE_TTL, K2_STS_ENABLED.
+ * Build from options, falling back to env vars: K2_BASE_URL, K2_TOKEN, K2_TOKEN_FILE,
+ * K2_TOKEN_ENC, K2_ENV, K2_ORG, K2_APP, K2_OFFLINE, K2_OFFLINE_CACHE, K2_HOT_RELOAD,
+ * K2_CONFIG_DIR, K2_CONFIG_FILE, K2_OFFLINE_MAX_AGE, K2_CACHE_TTL, K2_STS_ENABLED.
  */
 export function createClient(options?: Partial<K2ClientOptions>): K2Client;
