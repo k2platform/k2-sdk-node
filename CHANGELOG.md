@@ -12,9 +12,22 @@ _Nothing yet._
 ## [1.2.0] - 2026-08-12
 
 Cross-SDK parity: `K2_TOKEN_FILE` now works in all three K2 SDKs with identical semantics.
-Purely additive — a variable the SDK previously ignored.
+Purely additive — a variable the SDK previously ignored. Degraded-path logs also now name the
+underlying transport failure instead of the error code alone.
 
 ### Added
+
+- **`K2Error.outageDetail`** — a short `CODE: reason` string for logs, naming the underlying
+  transport failure when there was one, and falling back to the bare code when there is none
+  (a 5xx, say). The degraded paths — serving the local file, or reporting that the file was
+  unusable — previously logged the code alone, and `K2_UNREACHABLE` covers a DNS failure, a
+  refused connection and a TLS verification failure alike. An expired certificate or an internal
+  CA missing from `NODE_EXTRA_CA_CERTS` therefore read as "unreachable", with nothing to tell a
+  misconfiguration apart from a genuine outage.
+- **`causeDetail(err)`**, exported — the helper behind it. `fetch` reports every transport failure
+  as the same `TypeError: fetch failed` and puts the real reason on `.cause`; this unwraps to the
+  innermost message and prefixes the OpenSSL/libuv code (`CERT_HAS_EXPIRED`, `ENOTFOUND`, …) when
+  one is present.
 
 - **`K2_TOKEN_FILE` / `tokenFile`** — read the SDK token from a file instead of an environment
   variable, the `*_FILE` convention used by Docker secrets and Kubernetes secret mounts. The
