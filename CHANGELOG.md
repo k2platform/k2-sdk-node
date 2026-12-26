@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-26
+
+### Security
+
+- **Redirects no longer carry the token to another host.** Earlier releases followed any redirect
+  and re-sent `X-API-Token` to wherever it pointed. Redirects are now followed only to
+  the same scheme, host and port, or from http to https on the same host. Any other redirect fails
+  with `K2_REQUEST_FAILED`. If your base URL redirects to a different host, set `baseUrl` to the
+  final address before upgrading.
+
 ### Added
 
 - **Hot reload over an AWS STS workload identity.** `watch()` now subscribes to
@@ -142,7 +152,8 @@ required: against an older platform the change stream 404s and `watch()` polls i
 - Hand-written TypeScript type definitions (`index.d.ts`).
 - MIT license.
 
-[Unreleased]: https://github.com/k2platform/k2-sdk-node/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/k2platform/k2-sdk-node/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/k2platform/k2-sdk-node/releases/tag/v1.3.0
 [1.2.0]: https://github.com/k2platform/k2-sdk-node/releases/tag/v1.2.0
 [1.1.0]: https://github.com/k2platform/k2-sdk-node/releases/tag/v1.1.0
 [1.0.0]: https://github.com/k2platform/k2-sdk-node/releases/tag/v1.0.0

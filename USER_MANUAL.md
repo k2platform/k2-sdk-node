@@ -410,7 +410,7 @@ One plaintext file per environment, serving both personas from §0:
     "env": "prod",
     "managed": true,
     "fetchedAt": "2026-08-03T18:04:11Z",
-    "sdk": "node/1.2.0"
+    "sdk": "node/1.3.0"
   },
   "properties": {
     "db.url": "jdbc:postgresql://localhost:5432/billing",

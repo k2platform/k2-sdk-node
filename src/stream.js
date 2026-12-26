@@ -12,6 +12,8 @@
  * A reconnect therefore self-heals a client that missed events while disconnected.
  */
 
+import { safeFetch } from './http.js';
+
 const BACKOFF_MIN_MS = 1_000;
 const BACKOFF_MAX_MS = 30_000;
 
@@ -51,7 +53,7 @@ export function openConfigStream({ url, init, onEvent, onUnavailable, onRetry, i
       try {
         // Built per attempt: resolves the credential (tokenEnc decryption can hit KMS, an STS
         // envelope must be freshly signed) and yields the method/headers/body that carry it.
-        resp = await fetch(url, { ...(await init()), signal: controller.signal });
+        resp = await safeFetch(url, { ...(await init()), signal: controller.signal });
       } catch (e) {
         if (stopped || isStopped()) return;
         // Transport or signing failure. If we never got a stream at all, the caller should stop

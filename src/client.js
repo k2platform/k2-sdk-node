@@ -1,12 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { K2Error, K2ErrorCode, causeDetail } from './errors.js';
+import { isRedirect, safeFetch } from './http.js';
 import { K2Configuration } from './configuration.js';
 import { K2ConfigStore, parseDuration, humanAge } from './configStore.js';
 import { kmsDecrypt } from './kmsDecrypt.js';
 import { awsStsSigner } from './stsSigner.js';
 import { openConfigStream } from './stream.js';
 
-const SDK_VERSION = 'node/1.2.0';
+const SDK_VERSION = 'node/1.3.0';
 const DEFAULT_CACHE_TTL_MS = 300_000;
 
 /**
@@ -510,7 +511,7 @@ export class K2Client {
     const timer = setTimeout(() => controller.abort(), this.requestTimeoutMs);
     let resp;
     try {
-      resp = await fetch(url, { ...init, signal: controller.signal });
+      resp = await safeFetch(url, { ...init, signal: controller.signal });
     } catch (e) {
       const timedOut = e.name === 'AbortError' || e.name === 'TimeoutError';
       throw new K2Error(
@@ -533,6 +534,13 @@ export class K2Client {
         `K2: token rejected (${code}) by ${url}.\n`
         + 'The token may be revoked, expired, or scoped to a different app or environment.\n'
         + 'The offline file was NOT used — an auth failure is not an outage.', code);
+    }
+    if (isRedirect(code)) {
+      throw new K2Error(
+        K2ErrorCode.REQUEST_FAILED,
+        `K2: ${url} returned a redirect (${code}) that was not followed, because it would have sent `
+        + 'the token to a different host or over plain http.\nSet the base URL to the platform\'s '
+        + 'final address.', code);
     }
     if (code === 404) {
       throw new K2Error(
