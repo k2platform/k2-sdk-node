@@ -1,6 +1,7 @@
 /**
  * Server-Sent Events reader for the config change stream
- * (`GET /api/config/token/**{/stream}`, OFFLINE_AND_HOTRELOAD_DESIGN.md §4).
+ * (`/api/config/token/**{/stream}` and `/api/config/sts/**{/stream}`,
+ * OFFLINE_AND_HOTRELOAD_DESIGN.md §4).
  *
  * SSE over plain `fetch` rather than a STOMP/WebSocket client: `WebSocket` is not in the
  * Node 18 baseline, so a WS client would cost `@keykosh/sdk` its "zero runtime dependencies"
@@ -17,9 +18,14 @@ const BACKOFF_MAX_MS = 30_000;
 /**
  * Open the stream and keep it open, reconnecting with jittered exponential backoff.
  *
+ * The request is built per connection attempt rather than once. A bearer token barely needs
+ * that, but an STS envelope does: a SigV4 signature is minutes-fresh, so every reconnect must
+ * carry a newly signed one.
+ *
  * @param {object} opts
  * @param {string} opts.url                      full stream URL
- * @param {() => Promise<string>} opts.token     resolves the SDK token per connection attempt
+ * @param {() => Promise<object>} opts.init      resolves the fetch init (method/headers/body)
+ *                                               per connection attempt
  * @param {(event: object) => void} opts.onEvent called on each `config.changed`
  * @param {(why: string) => void} opts.onUnavailable  called once when the stream is unusable
  *                                               (old server, proxy strips SSE, auth refused)
@@ -27,7 +33,7 @@ const BACKOFF_MAX_MS = 30_000;
  * @param {() => boolean} opts.isStopped
  * @returns {() => void} stop
  */
-export function openConfigStream({ url, token, onEvent, onUnavailable, onRetry, isStopped }) {
+export function openConfigStream({ url, init, onEvent, onUnavailable, onRetry, isStopped }) {
   let controller;
   let stopped = false;
   let attempt = 0;
@@ -43,21 +49,13 @@ export function openConfigStream({ url, token, onEvent, onUnavailable, onRetry, 
       controller = new AbortController();
       let resp;
       try {
-        const bearer = await token(); // resolve once — tokenEnc decryption can hit KMS
-        resp = await fetch(url, {
-          method: 'GET',
-          headers: {
-            Authorization: `Bearer ${bearer}`,
-            'X-API-Token': bearer,
-            Accept: 'text/event-stream',
-            'Cache-Control': 'no-cache',
-          },
-          signal: controller.signal,
-        });
+        // Built per attempt: resolves the credential (tokenEnc decryption can hit KMS, an STS
+        // envelope must be freshly signed) and yields the method/headers/body that carry it.
+        resp = await fetch(url, { ...(await init()), signal: controller.signal });
       } catch (e) {
         if (stopped || isStopped()) return;
-        // Transport failure. If we never got a stream at all, the caller should stop waiting
-        // for push and start polling; otherwise this is an ordinary drop — reconnect.
+        // Transport or signing failure. If we never got a stream at all, the caller should stop
+        // waiting for push and start polling; otherwise this is an ordinary drop — reconnect.
         if (!everConnected) return onUnavailable(e.message);
         attempt = await backoff(attempt, onRetry);
         continue;

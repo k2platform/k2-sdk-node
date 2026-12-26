@@ -76,6 +76,15 @@ export class K2Client {
         + 'Set K2_OFFLINE=true (file is the source of truth) or K2_OFFLINE_CACHE=false (server '
         + 'only, nothing on disk), not both.');
     }
+    // Offline + an explicit hotReload=true is impossible to honour rather than ambiguous — there
+    // is no server to subscribe to, so offline wins. That makes it a WARN, not the INVALID_MODE
+    // above: nothing is lost, and throwing would break the ordinary case of a fleet-wide
+    // K2_HOT_RELOAD=true with one deployment flipped offline. Said here rather than inside
+    // watch(), which an app that only reads config never calls.
+    if (this.offline && options.hotReload === true) {
+      this._warn('K2: K2_HOT_RELOAD=true is ignored in offline mode (K2_OFFLINE=true) — the local '
+        + 'file is the only source, so there is no change stream to subscribe to.');
+    }
 
     this.stsSigner = options.stsSigner || (options.sts ? awsStsSigner : undefined);
     this.baseUrl = options.baseUrl ? String(options.baseUrl).replace(/\/+$/, '') : undefined;
@@ -291,7 +300,7 @@ export class K2Client {
     } else {
       stopStream = openConfigStream({
         url: this.baseUrl + this._streamPath(environment),
-        token: () => this._token(),
+        init: () => this._streamInit(),
         onEvent: refresh,
         onUnavailable: poll,
         onRetry: (attemptMs) => this._info(
@@ -402,9 +411,41 @@ export class K2Client {
   }
 
   _streamPath(environment) {
+    if (this.stsSigner) {
+      return `/api/config/sts/${enc(this._requireAppForSts())}/${enc(environment)}/stream`;
+    }
     return this.application
       ? `/api/config/token/${enc(this.application)}/${enc(environment)}/stream`
       : `/api/config/token/${enc(environment)}/stream`;
+  }
+
+  /**
+   * The connect request for `watch()`, rebuilt on every attempt. Token auth is a header; STS auth
+   * is a freshly signed envelope POSTed as the body, because a SigV4 signature is only
+   * minutes-fresh and every reconnect therefore needs a new one.
+   */
+  async _streamInit() {
+    if (this.stsSigner) {
+      return {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'text/event-stream',
+          'Cache-Control': 'no-cache',
+        },
+        body: JSON.stringify(await this.stsSigner()),
+      };
+    }
+    const bearer = await this._token();
+    return {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${bearer}`,
+        'X-API-Token': bearer,
+        Accept: 'text/event-stream',
+        'Cache-Control': 'no-cache',
+      },
+    };
   }
 
   _propertyPath(environment, key) {

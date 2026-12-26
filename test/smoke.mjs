@@ -548,5 +548,64 @@ function fakeK2({ properties = { k: 'v' }, status = 200, org = 'acme', app = 'bi
   await new Promise((r) => server.close(r));
 }
 
+// --- STS hot reload: the stream is POSTed to the sts path with its own fresh envelope ---
+// Before /api/config/sts/**/stream existed the SDK addressed the token path with a null token,
+// so every STS client silently degraded to polling.
+{
+  let streamPath = null; let streamMethod = null; let streamBody = null;
+  let signings = 0; let streamRes = null;
+  const server = http.createServer((req, res) => {
+    let buf = '';
+    req.on('data', (c) => { buf += c; });
+    req.on('end', () => {
+      if (req.url.endsWith('/stream')) {
+        streamPath = req.url; streamMethod = req.method; streamBody = buf;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
+        res.write(': connected\n\n');
+        streamRes = res;
+        return;
+      }
+      res.setHeader('Content-Type', 'application/json');
+      res.end(JSON.stringify({
+        organization: 'acme', application: 'billing', environment: 'prod',
+        properties: { 'pool.size': 25 },
+      }));
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const client = new K2Client({
+    baseUrl: base, app: 'billing', configDir: tmp('sts-watch'), logger: quiet,
+    stsSigner: async () => {
+      signings += 1;
+      return {
+        url: 'https://sts.us-east-1.amazonaws.com/',
+        headers: { Authorization: ['x'] },
+        body: 'Action=GetCallerIdentity&Version=2011-06-15',
+      };
+    },
+  });
+
+  const updates = [];
+  const unsubscribe = client.watch('prod', (cfg) => updates.push(cfg));
+  for (let i = 0; i < 100 && !streamRes; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(streamRes, 'STS watch() never opened a stream');
+  assert.strictEqual(streamPath, '/api/config/sts/billing/prod/stream', 'STS uses the sts stream path');
+  assert.strictEqual(streamMethod, 'POST', 'the envelope is a body, so the connect must be a POST');
+  assert.ok(streamBody.includes('GetCallerIdentity'), 'the connect carries its own signed envelope');
+
+  streamRes.write('event: config.changed\ndata: {"changedProperties":["pool.size"]}\n\n');
+  for (let i = 0; i < 100 && updates.length === 0; i++) await new Promise((r) => setTimeout(r, 20));
+  assert.strictEqual(updates.length, 1, 'pushed event did not reach the handler');
+  // One signature for the connect, one for the re-fetch: never reused, which is what keeps a
+  // reconnect inside SigV4's freshness window.
+  assert.ok(signings >= 2, `expected a fresh envelope per request, got ${signings}`);
+  ok('STS hot reload: the change stream is POSTed to the sts path, re-signed per attempt');
+
+  unsubscribe();
+  streamRes.end();
+  await new Promise((r) => server.close(r));
+}
+
 fs.rmSync(tmpDir, { recursive: true, force: true });
 process.stdout.write(`\n${passed} checks passed\n`);
